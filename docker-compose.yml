@@ -146,6 +146,7 @@ services:
       - user-service
       - product-service
       - media-service
+      - order-service
     environment:
       - TZ=${TZ}
       - SPRING_PROFILES_ACTIVE=${SPRING_PROFILES_ACTIVE}
