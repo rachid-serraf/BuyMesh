@@ -229,6 +229,7 @@ services:
       args:
         SSL_PASSWORD: ${SSL_PASSWORD}
     depends_on:
+      discovery-server: { condition: service_healthy }
       user-service: { condition: service_healthy }
       product-service: { condition: service_healthy }
       media-service: { condition: service_healthy }

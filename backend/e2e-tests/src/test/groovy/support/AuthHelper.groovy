@@ -10,15 +10,57 @@ class AuthHelper {
     private static final Map<String, Map> USERS = [:]
     private static final Map<String, String> TOKENS = [:]
     private static final Map<String, String> IDS = [:]
+    private static volatile boolean servicesReady = false
 
-    /**
-     * Creates the shared buyer and seller accounts and logs them in before the
-     * suite runs. Every later call is cached, so this is a no-op afterwards.
-     */
+    private static final Map<String, String> READINESS_ENDPOINTS = [
+            'api-gateway'    : '/actuator/health',
+            'user-service'   : '/users/avatars/readiness',
+            'product-service': '/products',
+            'media-service'  : '/media/readiness',
+            'order-service'  : '/orders/test'
+    ]
+
     static synchronized void ensureUsersCreated() {
+        awaitServicesReady()
         [TestUsers.BUYER_ROLE, TestUsers.SELLER_ROLE].each { role ->
             tokenFor(role)
         }
+    }
+
+    private static void awaitServicesReady() {
+        if (servicesReady) {
+            return
+        }
+
+        long deadline = System.currentTimeMillis() + 120_000L
+        Map<String, Integer> statuses = [:]
+        while (System.currentTimeMillis() < deadline) {
+            statuses.clear()
+            boolean allReady = true
+            READINESS_ENDPOINTS.each { name, path ->
+                int status = -1
+                try {
+                    status = RestAssured.given()
+                            .baseUri(E2EConfig.BASE_URL).relaxedHTTPSValidation()
+                            .get(path)
+                            .statusCode()
+                } catch (Exception ignored) {
+                    // gateway may still be starting; retry until the deadline
+                }
+                statuses[name] = status
+                if (status < 200 || status >= 500) {
+                    allReady = false
+                }
+            }
+            if (allReady) {
+                servicesReady = true
+                return
+            }
+            Thread.sleep(2000L)
+        }
+
+        throw new IllegalStateException(
+                "Services did not become reachable through the gateway within 120s: ${statuses}")
     }
 
     static synchronized Map userFor(String role) {
