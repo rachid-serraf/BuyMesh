@@ -4,10 +4,11 @@ import io.restassured.RestAssured
 import spock.lang.Shared
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
+import support.E2EConfig
 
 class SmokeSpec extends Specification {
 
-  @Shared String base = System.getProperty("baseUrl", "https://localhost:18080")
+  @Shared String base = E2EConfig.BASE_URL
 
   def setupSpec() {
     RestAssured.baseURI = base
