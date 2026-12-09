@@ -338,7 +338,7 @@ pipeline {
                             BASE_URL=https://localhost:${E2E_GATEWAY_PORT}
                         fi
 
-                        ./mvnw -B test -DbaseUrl=$BASE_URL
+                        E2E_BASE_URL=$BASE_URL ./mvnw -B test -DbaseUrl=$BASE_URL -De2e.baseUrl=$BASE_URL
                     ''')
                 }
             }
