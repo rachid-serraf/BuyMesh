@@ -18,7 +18,7 @@ MVN_CMD := ./mvnw
 # Phony Targets
 # ==============================
 
-.PHONY: help dev logs build clean install rebuild docker-up docker-up-dbs infrastructure-up docker-down docker-build env ssl
+.PHONY: help dev logs build clean install rebuild docker-up docker-up-dbs infrastructure-up docker-down docker-build env ssl e2e
 
 # Default target
 help:
@@ -99,3 +99,6 @@ ssl:
 env:
 	@echo "Generating RSA keys..."
 	@./scripts/generate-keys.sh
+
+e2e:
+	npm --prefix frontend run test:e2e
