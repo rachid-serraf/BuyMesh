@@ -30,10 +30,18 @@ module.exports = function (config) {
         flags: [
           '--no-sandbox',
           '--disable-dev-shm-usage',
-          '--disable-gpu'
+          '--disable-gpu',
+          '--disable-software-rasterizer',
+          '--disable-extensions',
         ],
       },
     },
-    restartOnFileChange: true,
+    browserDisconnectTimeout: 10000,
+    browserDisconnectTolerance: 1,
+    browserNoActivityTimeout: 120000,
+    captureTimeout: 120000,
+    pingTimeout: 30000,
+    singleRun: true,
+    restartOnFileChange: false,
   });
 };
