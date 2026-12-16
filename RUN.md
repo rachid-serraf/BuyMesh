@@ -157,7 +157,7 @@ shows `buymesh-api-gateway`, `buymesh-discovery-server`, `user-service-image`,
 <summary>Optional: build the backend with Maven on your machine instead</summary>
 
 Only needed if you want to run the services outside Docker
-(see `docs/LOCAL_DEVELOPMENT.md`). Needs Java 21.
+(see `docs/LOCAL_DEVELOPMENT.md`). Needs Java 11+ (the backend services use Spring Boot 2.7 / Java 11).
 
 ```bash
 SSL_PASSWORD=123456 make install
@@ -547,8 +547,8 @@ Check with `docker run --rm hello-world`.
 ### 8.12 Wrong Java version
 
 *(Not reproduced on the test machine.)* Only matters for the optional Maven
-build: the services need **Java 21** (`discovery-server` needs 17+). If
-`java -version` shows an older version, install a JDK 21 and select it (on
+build: the services need **Java 11+** (Spring Boot 2.7). The E2E tests need Java 21. If
+`java -version` shows an older version, install a JDK 11 (or newer) and select it (on
 Ubuntu: `sudo update-alternatives --config java`). The Docker build does not use
 your local Java at all.
 

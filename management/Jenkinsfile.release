@@ -26,6 +26,14 @@
 // Required Jenkins setup:
 //   - Credential "nexus-creds" (username/password, deploy rights, NO delete).
 //   - Global tool "jdk11".
+//
+// Nexus is reached exactly like the main Jenkinsfile:
+//   environment {
+//       NEXUS_CREDS    = credentials('nexus-creds')
+//       NEXUS_USER     = "${NEXUS_CREDS_USR}"
+//       NEXUS_PASSWORD = "${NEXUS_CREDS_PSW}"
+//       NEXUS_URL      = 'http://nexus:8081'
+//   }
 // =============================================================================
 
 def serviceRegistry() {
@@ -73,15 +81,6 @@ def releaseExists(svc, String version) {
     return code == '200'
 }
 
-def withNexusCreds(Closure body) {
-    withCredentials([usernamePassword(
-            credentialsId: params.NEXUS_CREDENTIALS_ID,
-            usernameVariable: 'NEXUS_USER',
-            passwordVariable: 'NEXUS_PASSWORD')]) {
-        body()
-    }
-}
-
 def setMavenVersion(String newVersion) {
     sh "./mvnw -B -q org.codehaus.mojo:versions-maven-plugin:2.16.2:set " +
        "-DnewVersion=${newVersion} -DgenerateBackupPoms=false"
@@ -92,7 +91,10 @@ pipeline {
     tools { jdk 'jdk11' }
 
     environment {
-        NEXUS_URL = "${params.NEXUS_URL.replaceAll('/+$', '')}"
+        NEXUS_CREDS    = credentials('nexus-creds')
+        NEXUS_USER     = "${NEXUS_CREDS_USR}"
+        NEXUS_PASSWORD = "${NEXUS_CREDS_PSW}"
+        NEXUS_URL      = 'http://nexus:8081'
     }
 
     options {
@@ -119,12 +121,6 @@ pipeline {
 
         string(name: 'NEXT_DEV_VERSION', defaultValue: '',
                description: 'Optional: after publishing, set the POM back to this dev version, e.g. 1.0.1-SNAPSHOT. Saved as a patch; nothing is committed.')
-
-        string(name: 'NEXUS_URL', defaultValue: 'http://nexus:8081',
-               description: 'Nexus base URL as seen from the Jenkins agent.')
-
-        string(name: 'NEXUS_CREDENTIALS_ID', defaultValue: 'nexus-creds',
-               description: 'Jenkins username/password credential for Nexus.')
 
         booleanParam(name: 'DRY_RUN', defaultValue: false,
                      description: 'Only validate and show the plan. Nothing is published.')
@@ -157,29 +153,20 @@ pipeline {
         stage('Checkout') {
             steps {
                 cleanWs()
-                script {
-                    checkout([
-                        $class: 'GitSCM',
-                        branches: [[name: '*/main']],
-                        userRemoteConfigs: [[url: 'https://github.com/rachid-serraf/BuyMesh.git']],
-                        extensions: [[$class: 'CleanBeforeCheckout']]
-                    ])
-                }
+                checkout scm
             }
         }
 
         stage('Check version is new') {
             steps {
-                withNexusCreds {
-                    script {
-                        selectedServices().each { svc ->
-                            dir(svc.dir) {
-                                def current = readMavenVersion()
-                                echo "${svc.id}: current=${current} -> release=${params.RELEASE_VERSION}"
-                                if (releaseExists(svc, params.RELEASE_VERSION)) {
-                                    error("Version ${params.RELEASE_VERSION} of ${svc.id} already exists in " +
-                                          "buymesh-release. Releases are immutable; choose a new version.")
-                                }
+                script {
+                    selectedServices().each { svc ->
+                        dir(svc.dir) {
+                            def current = readMavenVersion()
+                            echo "${svc.id}: current=${current} -> release=${params.RELEASE_VERSION}"
+                            if (releaseExists(svc, params.RELEASE_VERSION)) {
+                                error("Version ${params.RELEASE_VERSION} of ${svc.id} already exists in " +
+                                      "buymesh-release. Releases are immutable; choose a new version.")
                             }
                         }
                     }
@@ -207,13 +194,11 @@ pipeline {
         stage('Deploy to release repository') {
             when { expression { !params.DRY_RUN } }
             steps {
-                withNexusCreds {
-                    script {
-                        selectedServices().each { svc ->
-                            dir(svc.dir) {
-                                echo "Deploying ${svc.id} ${params.RELEASE_VERSION} to buymesh-release"
-                                sh './mvnw -B deploy -DskipTests'
-                            }
+                script {
+                    selectedServices().each { svc ->
+                        dir(svc.dir) {
+                            echo "Deploying ${svc.id} ${params.RELEASE_VERSION} to buymesh-release"
+                            sh './mvnw -B deploy -DskipTests'
                         }
                     }
                 }
@@ -223,21 +208,19 @@ pipeline {
         stage('Verify') {
             when { expression { !params.DRY_RUN } }
             steps {
-                withNexusCreds {
-                    script {
-                        selectedServices().each { svc ->
-                            sh """
-                                set -e
-                                url="${env.NEXUS_URL}/repository/buymesh-release/${releasePomPath(svc, params.RELEASE_VERSION)}"
-                                code=\$(curl -sS -o /dev/null -w '%{http_code}' \\
-                                    -u "\$NEXUS_USER:\$NEXUS_PASSWORD" "\$url")
-                                echo "${svc.id}: HTTP \$code \$url"
-                                if [ "\$code" != "200" ]; then
-                                    echo "Artifact ${svc.id} ${params.RELEASE_VERSION} not found in Nexus."
-                                    exit 1
-                                fi
-                            """
-                        }
+                script {
+                    selectedServices().each { svc ->
+                        sh """
+                            set -e
+                            url="${env.NEXUS_URL}/repository/buymesh-release/${releasePomPath(svc, params.RELEASE_VERSION)}"
+                            code=\$(curl -sS -o /dev/null -w '%{http_code}' \\
+                                -u "\$NEXUS_USER:\$NEXUS_PASSWORD" "\$url")
+                            echo "${svc.id}: HTTP \$code \$url"
+                            if [ "\$code" != "200" ]; then
+                                echo "Artifact ${svc.id} ${params.RELEASE_VERSION} not found in Nexus."
+                                exit 1
+                            fi
+                        """
                     }
                 }
             }

@@ -23,7 +23,7 @@ Gateway, where JWT authentication is enforced.
 
 ## Technology Stack
 
-- Spring Boot 3.x (Servlet)
+- Spring Boot 2.7.x (Servlet)
 - Spring Security + JWT
 - Spring Data MongoDB
 - Spring Kafka
