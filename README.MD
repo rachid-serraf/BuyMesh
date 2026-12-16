@@ -95,8 +95,8 @@ backend/
 
 ## Technology Stack
 
-- **Framework:** Spring Boot 3.x
-- **Language:** Java 21
+- **Framework:** Spring Boot 2.7.x (services); Spring Boot 4.x (E2E tests)
+- **Language:** Java 11 (services); Java 21 (E2E tests)
 - **Databases:** MongoDB
 - **Message Broker:** Apache Kafka
 - **Service Registry:** Netflix Eureka
@@ -268,7 +268,7 @@ cd BuyMesh
 
 - Git
 - Docker & Docker Compose
-- Java 21+
+- Java 11+ for the backend services (JDK 21 for E2E tests)
 - Maven (optional, `mvnw` included)
 
 ---

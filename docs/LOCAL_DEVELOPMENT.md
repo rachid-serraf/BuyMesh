@@ -12,7 +12,7 @@ This guide runs the databases and Kafka in Docker, while the Spring Boot service
 ## Prerequisites
 
 - Docker and Docker Compose
-- Java 21+
+- Java 11+ (backend services use Spring Boot 2.7 / Java 11)
 - Node.js 20+ (only for the frontend)
 - `make` and `openssl`
 
