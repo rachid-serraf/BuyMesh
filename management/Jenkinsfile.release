@@ -1,0 +1,287 @@
+// =============================================================================
+// management/Jenkinsfile.release
+//
+// Small release-only job. It does NOT build/test/scan/publish Docker: the main
+// Jenkins pipeline already did that. Run this job manually AFTER the main
+// pipeline is green, when you actually want a release.
+//
+// Purpose:
+//   - take a service (or all Maven services)
+//   - set its POM version to a release version (no -SNAPSHOT)
+//   - deploy JAR/POM to Nexus buymesh-release
+//   - verify the artifacts exist
+//
+// How to add it:
+//   New Item -> Pipeline -> "Pipeline script from SCM"
+//   SCM: <this repo>   Script Path: management/Jenkinsfile.release
+//
+// How to "run after main passes":
+//   Option A (simplest): open this job -> Build with Parameters after the main
+//     build is green.
+//   Option B: in the main job, add a post-build action
+//     "Trigger parameterized build on other projects" (condition: SUCCESS)
+//     -> project "buymesh-release" -> add RELEASE_VERSION parameter.
+//   Do not auto-trigger without a version; releases are immutable.
+//
+// Required Jenkins setup:
+//   - Credential "nexus-creds" (username/password, deploy rights, NO delete).
+//   - Global tool "jdk11".
+// =============================================================================
+
+def serviceRegistry() {
+    return [
+        'discovery-server': [id: 'discovery-server', dir: 'backend/discovery-server', groupId: 'com.buy01', artifactId: 'eurika-server'],
+        'api-gateway'     : [id: 'api-gateway',      dir: 'backend/api-gateway',      groupId: 'com.buy01', artifactId: 'gateway'],
+        'user-service'    : [id: 'user-service',     dir: 'backend/user-service',     groupId: 'com.buy01', artifactId: 'user'],
+        'product-service' : [id: 'product-service',  dir: 'backend/product-service',  groupId: 'com.buy01', artifactId: 'product'],
+        'media-service'   : [id: 'media-service',    dir: 'backend/media-service',    groupId: 'com.buy01', artifactId: 'media'],
+        'order-service'   : [id: 'order-service',    dir: 'backend/order-service',    groupId: 'com.buy01', artifactId: 'order'],
+    ]
+}
+
+def selectedServices() {
+    def all = serviceRegistry()
+    if (params.SERVICE == 'all') {
+        return all.values() as List
+    }
+    if (!all.containsKey(params.SERVICE)) {
+        error("Unknown SERVICE '${params.SERVICE}'. Valid: all, ${all.keySet().join(', ')}")
+    }
+    return [all[params.SERVICE]]
+}
+
+// Must run inside dir(svc.dir). Requires NEXUS_USER/NEXUS_PASSWORD in env.
+def readMavenVersion() {
+    return sh(
+        script: './mvnw -B -q org.apache.maven.plugins:maven-help-plugin:3.5.0:evaluate ' +
+                '-Dexpression=project.version -DforceStdout',
+        returnStdout: true
+    ).readLines().last().trim()
+}
+
+def releasePomPath(svc, String version) {
+    return "${svc.groupId.replace('.', '/')}/${svc.artifactId}/${version}/${svc.artifactId}-${version}.pom"
+}
+
+def releaseExists(svc, String version) {
+    def code = sh(
+        script: "curl -sS -o /dev/null -w '%{http_code}' " +
+                "-u \"\$NEXUS_USER:\$NEXUS_PASSWORD\" " +
+                "\"${env.NEXUS_URL}/repository/buymesh-release/${releasePomPath(svc, version)}\"",
+        returnStdout: true
+    ).trim()
+    return code == '200'
+}
+
+def withNexusCreds(Closure body) {
+    withCredentials([usernamePassword(
+            credentialsId: params.NEXUS_CREDENTIALS_ID,
+            usernameVariable: 'NEXUS_USER',
+            passwordVariable: 'NEXUS_PASSWORD')]) {
+        body()
+    }
+}
+
+def setMavenVersion(String newVersion) {
+    sh "./mvnw -B -q org.codehaus.mojo:versions-maven-plugin:2.16.2:set " +
+       "-DnewVersion=${newVersion} -DgenerateBackupPoms=false"
+}
+
+pipeline {
+    agent any
+    tools { jdk 'jdk11' }
+
+    environment {
+        NEXUS_URL = "${params.NEXUS_URL.replaceAll('/+$', '')}"
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    parameters {
+        choice(name: 'SERVICE', choices: [
+            'user-service',
+            'product-service',
+            'media-service',
+            'order-service',
+            'api-gateway',
+            'discovery-server',
+            'all'
+        ], description: 'Service to release. "all" sets the same version on every Maven service.')
+
+        string(name: 'RELEASE_VERSION', defaultValue: '',
+               description: 'Release version, e.g. 1.0.0. Must NOT contain "-SNAPSHOT".')
+
+        string(name: 'NEXT_DEV_VERSION', defaultValue: '',
+               description: 'Optional: after publishing, set the POM back to this dev version, e.g. 1.0.1-SNAPSHOT. Saved as a patch; nothing is committed.')
+
+        string(name: 'NEXUS_URL', defaultValue: 'http://nexus:8081',
+               description: 'Nexus base URL as seen from the Jenkins agent.')
+
+        string(name: 'NEXUS_CREDENTIALS_ID', defaultValue: 'nexus-creds',
+               description: 'Jenkins username/password credential for Nexus.')
+
+        booleanParam(name: 'DRY_RUN', defaultValue: false,
+                     description: 'Only validate and show the plan. Nothing is published.')
+    }
+
+    stages {
+        stage('Validate') {
+            steps {
+                script {
+                    def version = params.RELEASE_VERSION?.trim()
+                    if (!version) {
+                        error('RELEASE_VERSION is required.')
+                    }
+                    if (!(version ==~ /^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$/)) {
+                        error("Invalid RELEASE_VERSION '${version}'. Expected X.Y.Z or X.Y.Z-suffix.")
+                    }
+                    if (version.toUpperCase().contains('-SNAPSHOT')) {
+                        error('RELEASE_VERSION must not contain -SNAPSHOT.')
+                    }
+                    def next = params.NEXT_DEV_VERSION?.trim()
+                    if (next && !(next ==~ /^\d+\.\d+\.\d+-SNAPSHOT$/)) {
+                        error("Invalid NEXT_DEV_VERSION '${next}'. Expected X.Y.Z-SNAPSHOT.")
+                    }
+                    currentBuild.description = "Release ${version} (${params.SERVICE})${params.DRY_RUN ? ' [DRY RUN]' : ''}"
+                    echo "Plan: service=${params.SERVICE} version=${version} next=${next ?: 'none'} dryRun=${params.DRY_RUN}"
+                }
+            }
+        }
+
+        stage('Checkout') {
+            steps {
+                cleanWs()
+                script {
+                    checkout([
+                        $class: 'GitSCM',
+                        branches: [[name: '*/main']],
+                        userRemoteConfigs: [[url: 'https://github.com/rachid-serraf/BuyMesh.git']],
+                        extensions: [[$class: 'CleanBeforeCheckout']]
+                    ])
+                }
+            }
+        }
+
+        stage('Check version is new') {
+            steps {
+                withNexusCreds {
+                    script {
+                        selectedServices().each { svc ->
+                            dir(svc.dir) {
+                                def current = readMavenVersion()
+                                echo "${svc.id}: current=${current} -> release=${params.RELEASE_VERSION}"
+                                if (releaseExists(svc, params.RELEASE_VERSION)) {
+                                    error("Version ${params.RELEASE_VERSION} of ${svc.id} already exists in " +
+                                          "buymesh-release. Releases are immutable; choose a new version.")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Set version') {
+            steps {
+                script {
+                    selectedServices().each { svc ->
+                        dir(svc.dir) {
+                            setMavenVersion(params.RELEASE_VERSION)
+                            def applied = readMavenVersion()
+                            if (applied != params.RELEASE_VERSION) {
+                                error("Version update failed for ${svc.id}: expected ${params.RELEASE_VERSION}, got ${applied}.")
+                            }
+                            echo "${svc.id}: version set to ${applied}"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy to release repository') {
+            when { expression { !params.DRY_RUN } }
+            steps {
+                withNexusCreds {
+                    script {
+                        selectedServices().each { svc ->
+                            dir(svc.dir) {
+                                echo "Deploying ${svc.id} ${params.RELEASE_VERSION} to buymesh-release"
+                                sh './mvnw -B deploy -DskipTests'
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Verify') {
+            when { expression { !params.DRY_RUN } }
+            steps {
+                withNexusCreds {
+                    script {
+                        selectedServices().each { svc ->
+                            sh """
+                                set -e
+                                url="${env.NEXUS_URL}/repository/buymesh-release/${releasePomPath(svc, params.RELEASE_VERSION)}"
+                                code=\$(curl -sS -o /dev/null -w '%{http_code}' \\
+                                    -u "\$NEXUS_USER:\$NEXUS_PASSWORD" "\$url")
+                                echo "${svc.id}: HTTP \$code \$url"
+                                if [ "\$code" != "200" ]; then
+                                    echo "Artifact ${svc.id} ${params.RELEASE_VERSION} not found in Nexus."
+                                    exit 1
+                                fi
+                            """
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Prepare next development version') {
+            when {
+                allOf {
+                    expression { params.NEXT_DEV_VERSION?.trim() }
+                    expression { !params.DRY_RUN }
+                }
+            }
+            steps {
+                script {
+                    selectedServices().each { svc ->
+                        dir(svc.dir) {
+                            setMavenVersion(params.NEXT_DEV_VERSION)
+                            echo "${svc.id}: next development version ${params.NEXT_DEV_VERSION}"
+                        }
+                    }
+                    sh "git diff > version-bump-${params.RELEASE_VERSION}.patch || true"
+                    archiveArtifacts artifacts: "version-bump-${params.RELEASE_VERSION}.patch", allowEmptyArchive: true
+                    echo 'Next development version applied in the workspace only. Commit the archived patch manually.'
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                if (params.DRY_RUN) {
+                    echo 'DRY RUN: nothing was published.'
+                } else {
+                    echo "Release finished: ${params.SERVICE} ${params.RELEASE_VERSION}"
+                }
+            }
+            cleanWs()
+        }
+        success {
+            echo "Released ${params.SERVICE} ${params.RELEASE_VERSION} to buymesh-release."
+        }
+        failure {
+            echo 'Release failed. Nexus releases are immutable; choose a new version if artifacts already exist.'
+        }
+    }
+}
